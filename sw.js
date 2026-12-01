@@ -1,6 +1,6 @@
 // Service worker: keeps the app itself available with no signal.
 // Bump VERSION every time you upload new app files so phones pick up the update.
-const VERSION = 'io-tickets-v2';
+const VERSION = 'io-tickets-v3';
 const SHELL = [
   './',
   './index.html',

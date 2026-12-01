@@ -1,6 +1,6 @@
 :root {
-  --navy: #1f3a5f;
-  --gold: #f2a900;
+  --navy: #353535;
+  --gold: #B20000;
   --bg: #f4f5f7;
   --card: #fff;
   --text: #1b1f24;
@@ -19,7 +19,7 @@ html, body { margin: 0; background: var(--bg); color: var(--text);
 #topbar h1 { flex: 1; font-size: 18px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .icon-btn { background: none; border: 0; color: #fff; font-size: 30px; line-height: 1; padding: 0 8px; }
 .pill { border: 0; border-radius: 999px; padding: 6px 10px; font-size: 13px; font-weight: 600; background: #ffffff22; color: #fff; }
-.pill.ok { background: #12805c; } .pill.pending { background: var(--gold); color: #1b1f24; }
+.pill.ok { background: #12805c; } .pill.pending { background: var(--gold); color: #fff; }
 .pill.off { background: #667085; } .pill.err { background: var(--red); }
 main { padding: 12px 12px calc(env(safe-area-inset-bottom) + 90px); max-width: 680px; margin: 0 auto; }
 .row { display: flex; gap: 8px; }
@@ -27,7 +27,7 @@ main { padding: 12px 12px calc(env(safe-area-inset-bottom) + 90px); max-width: 6
 .btn { display: block; width: 100%; border: 0; border-radius: 10px; padding: 14px; font-size: 16px; font-weight: 600;
   background: var(--navy); color: #fff; text-align: center; }
 .btn.secondary { background: #fff; color: var(--navy); border: 1.5px solid var(--navy); }
-.btn.gold { background: var(--gold); color: #1b1f24; }
+.btn.gold { background: var(--gold); color: #fff; }
 .btn.danger { background: #fff; color: var(--red); border: 1.5px solid var(--red); }
 .btn.small { padding: 9px; font-size: 14px; }
 .btn:disabled { opacity: .5; }
