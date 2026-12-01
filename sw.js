@@ -1,6 +1,6 @@
 // Service worker: keeps the app itself available with no signal.
 // Bump VERSION every time you upload new app files so phones pick up the update.
-const VERSION = 'io-tickets-v1';
+const VERSION = 'io-tickets-v2';
 const SHELL = [
   './',
   './index.html',
@@ -13,7 +13,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
