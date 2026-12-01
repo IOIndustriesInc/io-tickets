@@ -1,15 +1,15 @@
 // Service worker: keeps the app itself available with no signal.
 // Bump VERSION every time you upload new app files so phones pick up the update.
-const VERSION = 'io-tickets-v3';
+const VERSION = 'io-tickets-v4';
 const SHELL = [
   './',
   './index.html',
   './app.js',
   './styles.css',
   './manifest.webmanifest',
-  './icon-192.png',
-  './icon-512.png',
-  './apple-touch-icon.png'
+  './icon-v4-192.png',
+  './icon-v4-512.png',
+  './apple-touch-icon-v4.png'
 ];
 
 self.addEventListener('install', (e) => {
@@ -26,14 +26,19 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  // Never cache Airtable API calls; the app handles offline data itself.
+  // Never touch Airtable API calls; the app handles offline data itself.
   if (url.origin !== self.location.origin || e.request.method !== 'GET') return;
+  // Online: always get the newest files. Offline: use the saved copy.
   e.respondWith(
-    caches.match(e.request, { ignoreSearch: true }).then((hit) => {
-      if (hit) return hit;
-      return fetch(e.request).catch(() =>
-        e.request.mode === 'navigate' ? caches.match('./index.html') : Response.error()
-      );
-    })
+    fetch(e.request, { cache: 'no-store' })
+      .then((res) => {
+        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)); }
+        return res;
+      })
+      .catch(() =>
+        caches.match(e.request, { ignoreSearch: true }).then((hit) =>
+          hit || (e.request.mode === 'navigate' ? caches.match('./index.html') : Response.error())
+        )
+      )
   );
 });
