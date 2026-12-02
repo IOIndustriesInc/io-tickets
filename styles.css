@@ -21,7 +21,7 @@ html, body { margin: 0; background: var(--bg); color: var(--text);
 .pill { border: 0; border-radius: 999px; padding: 6px 10px; font-size: 13px; font-weight: 600; background: #ffffff22; color: #fff; }
 .pill.ok { background: #12805c; } .pill.pending { background: var(--gold); color: #fff; }
 .pill.off { background: #667085; } .pill.err { background: var(--red); }
-main { padding: 12px 12px calc(env(safe-area-inset-bottom) + 90px); max-width: 680px; margin: 0 auto; }
+main { padding: 12px 12px calc(env(safe-area-inset-bottom) + 150px); max-width: 680px; margin: 0 auto; }
 .row { display: flex; gap: 8px; }
 .row > * { flex: 1; }
 .btn { display: block; width: 100%; border: 0; border-radius: 10px; padding: 14px; font-size: 16px; font-weight: 600;
@@ -62,3 +62,6 @@ textarea { min-height: 84px; resize: vertical; }
   background: #fffffff2; border-top: 1px solid var(--line); }
 .bottom-bar .inner { max-width: 680px; margin: 0 auto; }
 .err-box { background: #fde3e1; color: var(--red); border-radius: 10px; padding: 10px; font-size: 14px; margin: 10px 0; }
+
+.okmsg { color: var(--green); font-weight: 600; font-size: 14px; margin: 8px 0; }
+.mismatch { color: var(--red); font-weight: 600; font-size: 14px; margin: 8px 0; }

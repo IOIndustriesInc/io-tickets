@@ -26,7 +26,13 @@ const TF = {
   orderedBy: 'fldxOhpd2UC1VtOW3',
   services: 'fld1z6wIgWuKPIvfV',
   work: 'fldZUMuM6TA8guRFm',
-  status: 'fldRF6myrq9ipJ6o9'
+  status: 'fldRF6myrq9ipJ6o9',
+  svc: 'fldrP0v7AToLhTpxW',        // Service Type
+  rate: 'fldXkpxv0SudRMlWE',       // Rate
+  uom: 'fldMq3WJUcPNetkfX',        // UOM
+  itemized: 'fldj1FSAYA02CoiKg',   // Itemized (checkbox)
+  notes: 'fld9XmG1t2TUQ0uKK',      // Notes (holds the itemized breakdown)
+  hours: 'fld5pc69c3fq3FaCq'       // Hours (x Rate = Invoice Total)
 };
 const TICKET_NUM = 'fldL2YayI4uSZ6NWN';
 const TICKET_LABOR = 'fldX2Oo8nDUQOTnF1';
@@ -43,6 +49,8 @@ const PF = { // Ticket Templates
 const DEFAULT_CUSTOMER = 'recII3zGDSbnIFlz1'; // SM Energy Company
 const DEFAULT_REP = 'rec9oCkhU4nddRmJ1';      // Alex Lopez
 const DRAFT = 'Draft', READY = 'Ready to Invoice';
+const REF_LEASE = 'recGBZ9Ad146sAoDD'; // "Reference Itemized Report" lease
+const RATE = 100;
 
 // Fallback M.M codes (used only until the live list is downloaded)
 const FALLBACK_MM = [
@@ -51,6 +59,9 @@ const FALLBACK_MM = [
   ['710000.595', 'redLight2'], ['830300.275', 'pinkLight2'], ['830300.560', 'purpleLight2'],
   ['830200.091', 'blueLight2']
 ].map(([name, color]) => ({ name, color }));
+
+const FALLBACK_SVC = ['Automation Service', 'Admin', 'Training', 'Automation Tech', 'Employee Hours', 'Install', 'Troubleshoot'];
+const svcList = () => (S.lookups.svc && S.lookups.svc.length ? S.lookups.svc : FALLBACK_SVC);
 
 // Airtable select colors -> hex
 const COLORS = {
@@ -77,7 +88,7 @@ function blank() {
   };
 }
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.tickets) return s; } catch (e) {}
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.tickets) { if (!s.lookups.svc) s.lookups.updated = 0; return s; } } catch (e) {}
   return blank();
 }
 function save() {
@@ -181,6 +192,8 @@ async function refreshLookups(showProgress) {
     const tbl = meta.tables.find((t) => t.id === T.tickets);
     const fld = tbl && tbl.fields.find((f) => f.id === TF.mm);
     if (fld && fld.options && fld.options.choices) L.mm = fld.options.choices.map((c) => ({ name: c.name, color: c.color }));
+    const sf = tbl && tbl.fields.find((f) => f.id === TF.svc);
+    if (sf && sf.options && sf.options.choices) L.svc = sf.options.choices.map((c) => c.name);
   } catch (e) { /* keep fallback list */ }
   L.updated = Date.now(); save();
 }
@@ -268,7 +281,9 @@ async function pull() {
     const server = {
       date: F[TF.date] || '', customer: (F[TF.customer] || [])[0] || '', rep: (F[TF.rep] || [])[0] || '',
       lease: (F[TF.lease] || [])[0] || '', afe: F[TF.afe] || '', mm: sel(F[TF.mm]), project: F[TF.project] || '',
-      orderedBy: F[TF.orderedBy] || '', services: F[TF.services] || '', work: F[TF.work] || '', status: sel(F[TF.status]) || DRAFT
+      orderedBy: F[TF.orderedBy] || '', services: F[TF.services] || '', work: F[TF.work] || '', status: sel(F[TF.status]) || DRAFT,
+      svc: sel(F[TF.svc]), rate: F[TF.rate] == null ? '' : F[TF.rate], uom: sel(F[TF.uom]),
+      itemized: !!F[TF.itemized], notes: F[TF.notes] || '', hours: F[TF.hours] == null ? '' : F[TF.hours]
     };
     let t = byRid[r.id];
     if (!t) { t = { lid: uid(), rid: r.id, f: {}, dirty: [] }; S.tickets[t.lid] = t; }
@@ -339,7 +354,15 @@ async function sync(force) {
       : 'Airtable said: ' + e.message;
     // no status = no connection; keep everything queued quietly
   }
-  save(); syncing = false; setSync(); route();
+  save(); syncing = false;
+  if (isEditing()) setSync(); // never redraw the screen while someone is typing
+  else { const y = window.scrollY; route(); window.scrollTo(0, y); }
+}
+
+function isEditing() {
+  if (!$('#modal').hidden) return true;
+  const a = document.activeElement;
+  return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !!a.closest('#app');
 }
 
 function setSync(cls, label) {
@@ -363,6 +386,7 @@ function route() {
   setSync();
 }
 $('#backBtn').onclick = () => {
+  if (view.name === 'ticket') scheduleSync(300);
   if (view.name === 'template') go('templates'); else go('home');
 };
 $('#syncPill').onclick = () => {
@@ -413,7 +437,7 @@ function renderHome() {
     const hrs = laborFor(t.lid).reduce((s, l) => s + hours(l.f.start, l.f.end), 0);
     const waiting = !t.rid || t.dirty.length || laborFor(t.lid).some((l) => !l.rid || l.dirty.length);
     return `<button class="card ticket-card" data-lid="${t.lid}">
-      <div class="top"><span>${esc(nameOf('leases', t.f.lease) || 'No lease yet')}</span>
+      <div class="top"><span>${t.f.itemized ? 'Itemized · ' + (t.items || []).length + ' lease(s)' : esc(nameOf('leases', t.f.lease) || 'No lease yet')}</span>
         <span class="muted">${esc(fmtDate(t.f.date))}</span></div>
       <div class="sub">${esc(ticketTitle(t))}${t.f.project ? ' · ' + esc(t.f.project) : ''} · ${hrs.toFixed(1)} hrs</div>
       <div style="margin-top:6px">${mmChip(t.f.mm)} ${waiting ? '<span class="badge pending">Waiting to sync</span>' : ''}</div>
@@ -427,24 +451,28 @@ function renderHome() {
       <button class="btn secondary small" id="goTemplates">Templates</button>
       <button class="btn secondary small" id="goSettings">Settings</button>
     </div>
-    <div class="bottom-bar"><div class="inner row">
-      <button class="btn" id="newBlank">+ New Ticket</button>
+    <div class="bottom-bar"><div class="inner">
+      <div class="row"><button class="btn" id="newBlank">+ New Ticket</button>
+        <button class="btn secondary" id="newItem">+ Itemized Ticket</button></div>
+      <div style="height:8px"></div>
       <button class="btn gold" id="newFromTpl">From Template</button>
     </div></div>`;
   document.querySelectorAll('.ticket-card').forEach((b) => (b.onclick = () => go('ticket', { lid: b.dataset.lid })));
   $('#newBlank').onclick = () => newTicket();
+  $('#newItem').onclick = () => newTicket(null, true);
   $('#newFromTpl').onclick = () => pickTemplate();
   $('#goTemplates').onclick = () => go('templates');
   $('#goSettings').onclick = () => go('settings');
 }
 
-function newTicket(tpl) {
+function newTicket(tpl, itemized) {
   const t = {
     lid: uid(), rid: null, num: null, dirty: [],
     f: { date: today(), customer: DEFAULT_CUSTOMER, rep: DEFAULT_REP, lease: '', afe: '', mm: '', project: '',
-      orderedBy: '', services: '', work: '', status: DRAFT }
+      orderedBy: '', services: '', work: '', status: DRAFT, svc: '', rate: '', uom: '', itemized: false, notes: '', hours: '' }
   };
   if (tpl) ['mm', 'project', 'orderedBy', 'services', 'work'].forEach((k) => (t.f[k] = tpl.f[k] || ''));
+  if (itemized) { t.f.itemized = true; t.f.lease = REF_LEASE; t.items = []; }
   S.tickets[t.lid] = t; save(); scheduleSync();
   go('ticket', { lid: t.lid });
   if (tpl) toast(`Started from “${tpl.f.name}” — pick the Lease/Pad and AFE.`);
@@ -464,7 +492,7 @@ function pickTemplate() {
 function setTicket(t, k, v) {
   if (t.f[k] === v) return;
   t.f[k] = v; if (t.rid && !t.dirty.includes(k)) t.dirty.push(k);
-  save(); setSync(); scheduleSync(2500);
+  save(); setSync(); scheduleSync(20000); // quiet sync; also runs when you leave the ticket
 }
 
 function optionList(items, current, blankLabel) {
@@ -475,27 +503,31 @@ function optionList(items, current, blankLabel) {
 function renderTicket() {
   const t = S.tickets[view.lid];
   if (!t) return go('home');
-  $('#title').textContent = 'Ticket ' + ticketTitle(t);
+  $('#title').textContent = (t.f.itemized ? 'Itemized ' : 'Ticket ') + ticketTitle(t);
   const labor = laborFor(t.lid);
   const totalHrs = labor.reduce((s, l) => s + hours(l.f.start, l.f.end), 0);
   const reps = S.lookups.techs.filter((x) => x.active || x.id === t.f.rep);
   const mmOpts = `<option value="">Choose…</option>` + S.lookups.mm.map((c) => `<option ${c.name === t.f.mm ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  if (t.f.itemized && !t.items) t.items = parseItems(t.f.notes);
+  const itemsCard = renderItemsCard(t, totalHrs);
   const projects = [...new Set([...S.lookups.projects, ...Object.values(S.templates).map((p) => p.f.project)].filter(Boolean))].sort();
   $('#app').innerHTML = `
     <div class="card">
       <label class="f">Invoice Date</label><input type="date" data-k="date" value="${esc(t.f.date)}">
       <label class="f">Customer</label><select data-k="customer">${optionList(S.lookups.customers, t.f.customer, 'Choose…')}</select>
       <label class="f">Service Representative</label><select data-k="rep">${optionList(reps, t.f.rep, 'Choose…')}</select>
-      <label class="f">Lease/Pad</label>
+      ${t.f.itemized ? '' : `<label class="f">Lease/Pad</label>
       <button class="btn picker ${t.f.lease ? '' : 'empty'}" id="leaseBtn">${esc(nameOf('leases', t.f.lease) || 'Tap to choose lease/pad')}</button>
-      <label class="f">AFE/CC #</label><input data-k="afe" inputmode="numeric" value="${esc(t.f.afe)}">
+      <label class="f">AFE/CC #</label><input data-k="afe" inputmode="numeric" value="${esc(t.f.afe)}">`}
       <label class="f">Major.Minor Code ${mmChip(t.f.mm)}</label><select data-k="mm">${mmOpts}</select>
+      <label class="f">Service Type</label><select data-k="svc"><option value="">Choose…</option>${svcList().map((n) => `<option ${n === t.f.svc ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
       <label class="f">Project</label><input data-k="project" list="projList" value="${esc(t.f.project)}" placeholder="Type or pick">
       <datalist id="projList">${projects.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
       <label class="f">Ordered By</label><input data-k="orderedBy" value="${esc(t.f.orderedBy)}">
       <label class="f">Services Requested</label><textarea data-k="services">${esc(t.f.services)}</textarea>
       <label class="f">Work Performed</label><textarea data-k="work">${esc(t.f.work)}</textarea>
     </div>
+    ${itemsCard}
     <div class="section-title">Labor entries · ${totalHrs.toFixed(1)} hrs</div>
     <div class="card">
       ${labor.length ? labor.map((l) => `<div class="labor" data-lid="${l.lid}">
@@ -516,11 +548,18 @@ function renderTicket() {
     const ev = el.tagName === 'SELECT' || el.type === 'date' ? 'change' : 'input';
     el.addEventListener(ev, () => {
       setTicket(t, el.dataset.k, el.value);
-      if (el.dataset.k === 'mm') renderTicket();
+      if (t.f.itemized && el.dataset.k === 'project') syncItemized(t);
+      if (el.dataset.k === 'mm') { const y = window.scrollY; renderTicket(); window.scrollTo(0, y); }
     });
   });
-  $('#leaseBtn').onclick = () => pickLease((id) => { setTicket(t, 'lease', id); renderTicket(); });
+  if ($('#leaseBtn')) $('#leaseBtn').onclick = () => pickLease((id) => {
+    setTicket(t, 'lease', id);
+    const y = window.scrollY; renderTicket(); window.scrollTo(0, y);
+    const next = $('[data-k="afe"]'); if (next) next.focus();
+  });
   $('#addLabor').onclick = () => editLabor(t, null);
+  if ($('#addItem')) $('#addItem').onclick = () => pickLease((id) => editItem(t, null, { lease: id, name: nameOf('leases', id), afe: '', hrs: '' }));
+  document.querySelectorAll('.item-row').forEach((row) => (row.onclick = () => editItem(t, t.items.find((x) => x.id === row.dataset.id))));
   document.querySelectorAll('.labor').forEach((row) => (row.onclick = () => editLabor(t, S.labor[row.dataset.lid])));
   $('#saveTpl').onclick = () => saveAsTemplate(t);
   if ($('#discard')) $('#discard').onclick = () => {
@@ -529,14 +568,83 @@ function renderTicket() {
   };
   $('#submit').onclick = () => {
     const missing = [];
-    if (!t.f.lease) missing.push('Lease/Pad'); if (!t.f.afe) missing.push('AFE/CC #');
+    if (t.f.itemized) {
+      if (!(t.items || []).length) missing.push('itemized lease lines');
+      else if (Math.abs(itemTotal(t) - totalHrs) > 0.01) missing.push(`matching hours (itemized ${fmtN(itemTotal(t))} vs labor ${fmtN(totalHrs)})`);
+    } else { if (!t.f.lease) missing.push('Lease/Pad'); if (!t.f.afe) missing.push('AFE/CC #'); }
     if (!t.f.mm) missing.push('Major.Minor Code'); if (!labor.length) missing.push('labor entries');
     const msg = missing.length ? `Missing: ${missing.join(', ')}.\n\nSubmit anyway?` : 'Submit this ticket as Ready to Invoice? It will leave your list.';
     if (!confirm(msg)) return;
+    setTicket(t, 'rate', RATE); setTicket(t, 'uom', 'Hourly');
+    if (t.f.itemized) syncItemized(t); else setTicket(t, 'hours', Math.round(totalHrs * 100) / 100);
     setTicket(t, 'status', READY); scheduleSync(300);
     toast(navigator.onLine ? 'Submitted.' : 'Submitted — will send when you have signal.');
     go('home');
   };
+}
+
+// ---------- Itemized tickets ----------
+const fmtN = (n) => String(Math.round(Number(n || 0) * 100) / 100);
+const money = (n) => '$' + (Number(n) * RATE).toLocaleString('en-US', { maximumFractionDigits: 2 });
+const itemTotal = (t) => (t.items || []).reduce((sum, i) => sum + Number(i.hrs || 0), 0);
+function buildNotes(t) {
+  const items = (t.items || []).filter((i) => i.name);
+  if (!items.length) return '';
+  const head = `ITEMIZED BREAKDOWN — Total: ${fmtN(itemTotal(t))} hrs, ${money(itemTotal(t))}`;
+  const lines = items.map((i) => `• ${i.name} (AFE/CC: ${i.afe}) — ${fmtN(i.hrs)} hrs — ${money(i.hrs)}`);
+  return t.f.project ? `PROJECT: ${t.f.project}\n\n${head}\n\n${lines.join('\n')}` : `${head}\n${lines.join('\n')}`;
+}
+function syncItemized(t) {
+  setTicket(t, 'notes', buildNotes(t));
+  setTicket(t, 'hours', Math.round(itemTotal(t) * 100) / 100);
+}
+function parseItems(notes) {
+  const out = [];
+  String(notes || '').split('\n').forEach((ln) => {
+    const m = ln.match(/^•\s*(.+?)\s*\(AFE\/CC:\s*([^)]*)\)\s*—\s*([\d.]+)\s*hrs/);
+    if (m) { const L = S.lookups.leases.find((x) => x.name === m[1]); out.push({ id: uid(), lease: L ? L.id : '', name: m[1], afe: m[2], hrs: Number(m[3]) }); }
+  });
+  return out;
+}
+function renderItemsCard(t, laborHrs) {
+  if (!t.f.itemized) return '';
+  const items = t.items || [], tot = itemTotal(t);
+  const tie = !items.length ? '' : Math.abs(tot - laborHrs) < 0.01
+    ? `<p class="okmsg">Itemized ${fmtN(tot)} hrs = labor ${fmtN(laborHrs)} hrs ✓</p>`
+    : `<p class="mismatch">Itemized ${fmtN(tot)} hrs does not match labor ${fmtN(laborHrs)} hrs. They must match to submit.</p>`;
+  return `<div class="section-title">Itemized breakdown · ${fmtN(tot)} hrs · ${money(tot)}</div>
+    <div class="card"><p class="muted">Lease/Pad is set to “Reference Itemized Report”. Add one line per lease.</p>
+    ${items.map((i) => `<div class="labor item-row" data-id="${i.id}"><div><div class="who">${esc(i.name)}</div>
+      <div class="when">AFE ${esc(i.afe)}</div></div><div><b>${fmtN(i.hrs)}</b> hrs</div></div>`).join('')}
+    ${tie}<div style="height:6px"></div><button class="btn secondary small" id="addItem">+ Add lease line</button></div>`;
+}
+function editItem(t, item, d) {
+  const isNew = !item;
+  d = d || { lease: item.lease, name: item.name, afe: item.afe, hrs: item.hrs };
+  openSheet(`<h2>${isNew ? 'Add' : 'Edit'} lease line</h2>
+    <label class="f">Lease/Pad</label><button class="btn picker" id="iLease">${esc(d.name || 'Choose…')}</button>
+    <label class="f">AFE/CC #</label><input id="iAfe" inputmode="numeric" value="${esc(d.afe)}">
+    <label class="f">Hours</label><input id="iHrs" type="number" inputmode="decimal" step="0.25" min="0" value="${esc(d.hrs)}">
+    <div style="height:14px"></div><button class="btn" id="iSave">Save</button>
+    <div style="height:10px"></div>
+    <div class="row">${!isNew ? '<button class="btn danger small" id="iDel">Delete</button>' : ''}<button class="btn secondary small" id="closeSheet">Cancel</button></div>`);
+  const grab = () => ({ ...d, afe: $('#iAfe').value.trim(), hrs: $('#iHrs').value });
+  $('#iLease').onclick = () => { const cur = grab(); pickLease((id) => editItem(t, item, { ...cur, lease: id, name: nameOf('leases', id) })); };
+  $('#closeSheet').onclick = closeSheet;
+  $('#iSave').onclick = () => {
+    const v = grab();
+    if (!v.lease && !v.name) return toast('Choose a lease.');
+    if (!v.afe) return toast('Enter the AFE/CC #.');
+    if (!(Number(v.hrs) > 0)) return toast('Enter the hours.');
+    const row = { lease: v.lease, name: v.name, afe: v.afe, hrs: Number(v.hrs) };
+    if (isNew) t.items.push({ id: uid(), ...row }); else Object.assign(item, row);
+    syncItemized(t); closeSheet(); renderTicket();
+  };
+  if ($('#iDel')) $('#iDel').onclick = () => {
+    if (!confirm('Delete this lease line?')) return;
+    t.items = t.items.filter((x) => x !== item); syncItemized(t); closeSheet(); renderTicket();
+  };
+  if (isNew) setTimeout(() => $('#iAfe').focus(), 60);
 }
 
 function pickLease(onPick) {
@@ -556,26 +664,41 @@ function pickLease(onPick) {
   $('#closeSheet').onclick = closeSheet;
 }
 
+function timeSel(id, v24) {
+  let h = '', m = '00', ap = 'AM';
+  if (v24) { const [H, M] = v24.split(':').map(Number); ap = H >= 12 ? 'PM' : 'AM'; h = String(H % 12 || 12); m = String(M).padStart(2, '0'); }
+  const mins = ['00', '15', '30', '45']; if (!mins.includes(m)) { mins.push(m); mins.sort(); }
+  const opt = (v, cur) => `<option ${v === cur ? 'selected' : ''}>${v}</option>`;
+  return `<div class="row"><select id="${id}H"><option value="">hr</option>${[...Array(12)].map((_, i) => opt(String(i + 1), h)).join('')}</select>` +
+    `<select id="${id}M">${mins.map((v) => opt(v, m)).join('')}</select>` +
+    `<select id="${id}P">${opt('AM', ap)}${opt('PM', ap)}</select></div>`;
+}
+function timeVal(id) {
+  const h = $('#' + id + 'H').value; if (!h) return '';
+  let H = +h % 12; if ($('#' + id + 'P').value === 'PM') H += 12;
+  return String(H).padStart(2, '0') + ':' + $('#' + id + 'M').value;
+}
+
 function editLabor(t, l) {
   const isNew = !l;
   const last = Object.values(S.labor).filter((x) => x.tlid === t.lid && !x.del).slice(-1)[0];
-  const f = l ? { ...l.f } : { date: t.f.date || today(), tech: DEFAULT_REP, start: last ? last.f.start : '', end: last ? last.f.end : '' };
+  const f = l ? { ...l.f } : { date: t.f.date || today(), tech: DEFAULT_REP, start: '07:00', end: last ? last.f.end : '' };
   const techs = S.lookups.techs.filter((x) => x.active || x.id === f.tech);
   openSheet(`<h2>${isNew ? 'Add' : 'Edit'} labor entry</h2>
     <label class="f">Technician</label><select id="lTech">${optionList(techs, f.tech, 'Choose…')}</select>
     <label class="f">Date</label><input id="lDate" type="date" value="${esc(f.date)}">
-    <div class="row"><div><label class="f">Start</label><input id="lStart" type="time" value="${esc(f.start)}"></div>
-      <div><label class="f">End</label><input id="lEnd" type="time" value="${esc(f.end)}"></div></div>
+    <label class="f">Start</label>${timeSel('lStart', f.start)}
+    <label class="f">End</label>${timeSel('lEnd', f.end)}
     <p class="muted" id="lHrs"></p>
     <div class="row"><button class="btn" id="lSave">Save</button></div>
     <div style="height:10px"></div>
     <div class="row">${!isNew ? '<button class="btn danger small" id="lDel">Delete</button>' : ''}
       <button class="btn secondary small" id="closeSheet">Cancel</button></div>`);
-  const upd = () => { $('#lHrs').textContent = `${hours($('#lStart').value, $('#lEnd').value).toFixed(1)} hours`; };
-  ['lStart', 'lEnd'].forEach((id) => ($('#' + id).oninput = upd)); upd();
+  const upd = () => { $('#lHrs').textContent = `${hours(timeVal('lStart'), timeVal('lEnd')).toFixed(1)} hours`; };
+  ['lStart', 'lEnd'].forEach((id) => ['H', 'M', 'P'].forEach((x) => ($('#' + id + x).onchange = upd))); upd();
   $('#closeSheet').onclick = closeSheet;
   $('#lSave').onclick = () => {
-    const nf = { tech: $('#lTech').value, date: $('#lDate').value, start: $('#lStart').value, end: $('#lEnd').value };
+    const nf = { tech: $('#lTech').value, date: $('#lDate').value, start: timeVal('lStart'), end: timeVal('lEnd') };
     if (!nf.tech || !nf.date || !nf.start || !nf.end) return toast('Fill in tech, date, start and end.');
     if (hours(nf.start, nf.end) <= 0) return toast('End time must be after start time.');
     if (isNew) {
@@ -677,7 +800,7 @@ function renderSettings() {
       <input id="newTok" type="password" autocomplete="off" autocapitalize="off" placeholder="pat…">
       <div style="height:8px"></div><button class="btn secondary small" id="saveTok">Save token</button>
     </div>
-    <p class="muted" style="text-align:center">IO Tickets v1</p>`;
+    <p class="muted" style="text-align:center">IO Tickets v6</p>`;
   $('#syncNow').onclick = () => (navigator.onLine ? sync() : toast('No signal right now.'));
   $('#refreshLists').onclick = () => (navigator.onLine ? sync('lists') : toast('Needs signal or Wi-Fi.'));
   $('#saveTok').onclick = () => {
