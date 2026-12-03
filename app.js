@@ -227,44 +227,84 @@ function templatePayload(p, keys) {
 }
 const TKEYS = Object.keys(TF), LKEYS = ['date', 'tech', 'start', 'end'], PKEYS = Object.keys(PF);
 
+const AID = { tickets: 'fld2t4LhNJVnpRpuJ', labor: 'flde0PwDGusOQhi5n', templates: 'fldm60mOnXT79RIal' }; // "App ID" fields
+// Duplicate protection: every record the app creates carries its own unique App ID.
+// Before creating, we check whether Airtable already has it (e.g. the signal dropped after Airtable saved it).
+async function findByAppId(table, lid) {
+  const q = new URLSearchParams({ pageSize: '1', filterByFormula: `{App ID}='${lid}'` });
+  q.append('fields[]', 'App ID');
+  const r = await api(`${BASE}/${table}?${q}`);
+  return r.records.length ? r.records[0].id : null;
+}
+// If a record was deleted in Airtable, drop the local copy instead of getting stuck.
+async function ifGone(fn, onGone) {
+  try { await fn(); } catch (e) { if (e.status === 404) onGone(); else throw e; }
+}
+
 async function push() {
   for (const t of Object.values(S.tickets)) {
     if (!t.rid) {
-      const keys = TKEYS.filter((k) => t.f[k]);
-      const r = await api(`${BASE}/${T.tickets}`, { method: 'POST', body: JSON.stringify({ fields: ticketPayload(t, keys), returnFieldsByFieldId: true }) });
-      t.rid = r.id; t.dirty = []; t.err = ''; save();
-    } else if (t.dirty.length) {
+      const found = await findByAppId(T.tickets, t.lid);
+      if (found) { t.rid = found; t.dirty = TKEYS.filter((k) => t.f[k] !== '' && t.f[k] != null); save(); }
+      else {
+        const fields = ticketPayload(t, TKEYS.filter((k) => t.f[k])); fields[AID.tickets] = t.lid;
+        const r = await api(`${BASE}/${T.tickets}`, { method: 'POST', body: JSON.stringify({ fields, returnFieldsByFieldId: true }) });
+        t.rid = r.id; t.dirty = []; t.err = ''; save();
+      }
+    }
+    if (t.rid && t.dirty.length) {
       const keys = [...t.dirty];
-      await api(`${BASE}/${T.tickets}/${t.rid}`, { method: 'PATCH', body: JSON.stringify({ fields: ticketPayload(t, keys), returnFieldsByFieldId: true }) });
-      t.dirty = t.dirty.filter((k) => !keys.includes(k)); t.err = ''; save();
+      await ifGone(async () => {
+        await api(`${BASE}/${T.tickets}/${t.rid}`, { method: 'PATCH', body: JSON.stringify({ fields: ticketPayload(t, keys), returnFieldsByFieldId: true }) });
+        t.dirty = t.dirty.filter((k) => !keys.includes(k)); t.err = ''; save();
+      }, () => { delete S.tickets[t.lid]; save(); });
     }
   }
   for (const l of Object.values(S.labor)) {
     const t = S.tickets[l.tlid];
     if (l.del) {
-      if (l.rid) await api(`${BASE}/${T.labor}/${l.rid}`, { method: 'DELETE' });
+      let rid = l.rid;
+      if (!rid && t && t.rid) rid = await findByAppId(T.labor, l.lid);
+      if (rid) await ifGone(() => api(`${BASE}/${T.labor}/${rid}`, { method: 'DELETE' }), () => {});
       delete S.labor[l.lid]; save(); continue;
     }
     if (!t || !t.rid) continue;
     if (!l.rid) {
-      const r = await api(`${BASE}/${T.labor}`, { method: 'POST', body: JSON.stringify({ fields: laborPayload(l, LKEYS, t.rid) }) });
-      l.rid = r.id; l.dirty = []; save();
-    } else if (l.dirty.length) {
+      const found = await findByAppId(T.labor, l.lid);
+      if (found) { l.rid = found; l.dirty = [...LKEYS]; save(); }
+      else {
+        const fields = laborPayload(l, LKEYS, t.rid); fields[AID.labor] = l.lid;
+        const r = await api(`${BASE}/${T.labor}`, { method: 'POST', body: JSON.stringify({ fields }) });
+        l.rid = r.id; l.dirty = []; save();
+      }
+    }
+    if (l.rid && l.dirty.length) {
       const keys = [...l.dirty];
-      await api(`${BASE}/${T.labor}/${l.rid}`, { method: 'PATCH', body: JSON.stringify({ fields: laborPayload(l, keys) }) });
-      l.dirty = l.dirty.filter((k) => !keys.includes(k)); save();
+      await ifGone(async () => {
+        await api(`${BASE}/${T.labor}/${l.rid}`, { method: 'PATCH', body: JSON.stringify({ fields: laborPayload(l, keys, t.rid) }) });
+        l.dirty = l.dirty.filter((k) => !keys.includes(k)); save();
+      }, () => { delete S.labor[l.lid]; save(); });
     }
   }
   for (const p of Object.values(S.templates)) {
     if (!p.rid) {
-      const r = await api(`${BASE}/${T.templates}`, { method: 'POST', body: JSON.stringify({ fields: templatePayload(p, PKEYS) }) });
-      p.rid = r.id; p.dirty = []; save();
-    } else if (p.dirty.length) {
-      const keys = [...p.dirty];
-      await api(`${BASE}/${T.templates}/${p.rid}`, { method: 'PATCH', body: JSON.stringify({ fields: templatePayload(p, keys) }) });
-      p.dirty = p.dirty.filter((k) => !keys.includes(k)); save();
+      const found = await findByAppId(T.templates, p.lid);
+      if (found) { p.rid = found; p.dirty = [...PKEYS]; save(); }
+      else if (p.f.active === false) { delete S.templates[p.lid]; save(); continue; } // deleted before it was ever sent
+      else {
+        const fields = templatePayload(p, PKEYS); fields[AID.templates] = p.lid;
+        const r = await api(`${BASE}/${T.templates}`, { method: 'POST', body: JSON.stringify({ fields }) });
+        p.rid = r.id; p.dirty = []; save();
+      }
     }
-    if (p.rid && p.f.active === false && !p.dirty.length) { delete S.templates[p.lid]; save(); }
+    if (p.rid && p.dirty.length) {
+      const keys = [...p.dirty];
+      await ifGone(async () => {
+        await api(`${BASE}/${T.templates}/${p.rid}`, { method: 'PATCH', body: JSON.stringify({ fields: templatePayload(p, keys) }) });
+        p.dirty = p.dirty.filter((k) => !keys.includes(k)); save();
+      }, () => { delete S.templates[p.lid]; save(); });
+    }
+    if (S.templates[p.lid] && p.rid && p.f.active === false && !p.dirty.length) { delete S.templates[p.lid]; save(); }
   }
 }
 
@@ -726,17 +766,28 @@ function saveAsTemplate(t) {
   toast('Template saved.');
 }
 
+function removeTemplate(p) {
+  if (!p || !confirm(`Delete the template “${p.f.name}”?\n\nTickets already made from it are not affected.`)) return false;
+  if (p.rid) { p.f.active = false; if (!p.dirty.includes('active')) p.dirty.push('active'); } // hidden in Airtable (Active unchecked), so Liz can restore it
+  else delete S.templates[p.lid];
+  save(); scheduleSync(); toast('Template deleted.');
+  return true;
+}
+
 function renderTemplates() {
   $('#title').textContent = 'Templates';
   const list = Object.values(S.templates).filter((p) => p.f.active !== false).sort((a, b) => a.f.name.localeCompare(b.f.name));
   $('#app').innerHTML = `
     <p class="muted">Templates fill in Project, Major.Minor Code, Ordered By, Services Requested and Work Performed. You still pick the Lease/Pad and AFE on each ticket.</p>
-    ${list.length ? list.map((p) => `<button class="card ticket-card" data-lid="${p.lid}">
+    ${list.length ? list.map((p) => `<div style="display:flex;gap:8px;align-items:stretch">
+      <button class="card ticket-card" style="flex:1" data-lid="${p.lid}">
       <div class="top"><span>${esc(p.f.name)}</span>${!p.rid || p.dirty.length ? '<span class="badge pending">Waiting to sync</span>' : ''}</div>
-      <div class="sub">${esc(p.f.project || '')}</div><div style="margin-top:6px">${mmChip(p.f.mm)}</div></button>`).join('')
+      <div class="sub">${esc(p.f.project || '')}</div><div style="margin-top:6px">${mmChip(p.f.mm)}</div></button>
+      <button class="btn danger small" style="width:auto;flex:0 0 76px;margin:10px 0" data-del="${p.lid}">Delete</button></div>`).join('')
       : '<div class="empty-state">No templates yet.</div>'}
     <div class="bottom-bar"><div class="inner"><button class="btn" id="newTpl">+ New Template</button></div></div>`;
   document.querySelectorAll('.ticket-card').forEach((b) => (b.onclick = () => go('template', { lid: b.dataset.lid })));
+  document.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => { if (removeTemplate(S.templates[b.dataset.del])) renderTemplates(); }));
   $('#newTpl').onclick = () => {
     const p = { lid: uid(), rid: null, dirty: [], isNew: true, f: { name: '', mm: '', project: '', orderedBy: '', services: '', work: '', active: true } };
     go('template', { lid: p.lid, draft: p });
@@ -758,7 +809,7 @@ function renderTemplate() {
       <label class="f">Services Requested</label><textarea data-k="services">${esc(p.f.services)}</textarea>
       <label class="f">Work Performed (starting text)</label><textarea data-k="work">${esc(p.f.work)}</textarea>
     </div>
-    ${!p.isNew ? '<button class="btn danger small" id="tplDel">Remove template</button>' : ''}
+    ${!p.isNew ? '<button class="btn danger small" id="tplDel">Delete template</button>' : ''}
     <div class="bottom-bar"><div class="inner"><button class="btn" id="tplSave">Save</button></div></div>`;
   const vals = {};
   document.querySelectorAll('[data-k]').forEach((el) => {
@@ -772,12 +823,7 @@ function renderTemplate() {
     Object.entries(vals).forEach(([k, v]) => { if (p.f[k] !== v) { p.f[k] = v; if (p.rid && !p.dirty.includes(k)) p.dirty.push(k); } });
     save(); scheduleSync(); toast('Template saved.'); go('templates');
   };
-  if ($('#tplDel')) $('#tplDel').onclick = () => {
-    if (!confirm('Remove this template? (It is hidden, not deleted, in Airtable.)')) return;
-    if (p.rid) { p.f.active = false; if (!p.dirty.includes('active')) p.dirty.push('active'); }
-    else delete S.templates[p.lid];
-    save(); scheduleSync(); go('templates');
-  };
+  if ($('#tplDel')) $('#tplDel').onclick = () => { if (removeTemplate(p)) go('templates'); };
 }
 
 function renderSettings() {
@@ -800,7 +846,7 @@ function renderSettings() {
       <input id="newTok" type="password" autocomplete="off" autocapitalize="off" placeholder="pat…">
       <div style="height:8px"></div><button class="btn secondary small" id="saveTok">Save token</button>
     </div>
-    <p class="muted" style="text-align:center">IO Tickets v6</p>`;
+    <p class="muted" style="text-align:center">IO Tickets v7</p>`;
   $('#syncNow').onclick = () => (navigator.onLine ? sync() : toast('No signal right now.'));
   $('#refreshLists').onclick = () => (navigator.onLine ? sync('lists') : toast('Needs signal or Wi-Fi.'));
   $('#saveTok').onclick = () => {
