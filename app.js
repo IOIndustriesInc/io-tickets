@@ -44,7 +44,7 @@ const LF = { // Labor Entries
 const PF = { // Ticket Templates
   name: 'fldfnRWQXVolApyhV', mm: 'fldvk4OroQCfzx2nR', project: 'fldrzUcu3iIEHiLeA',
   orderedBy: 'flddtQy57ryRF2zgh', services: 'fldyB89wMUKWryaGG', work: 'fldA1N6jpzOU7MNOx',
-  active: 'fld5Nscqwvj1lmSWD'
+  active: 'fld5Nscqwvj1lmSWD', svc: 'fldZHby3D5LiPOpr6'
 };
 const DEFAULT_CUSTOMER = 'recII3zGDSbnIFlz1'; // SM Energy Company
 const DEFAULT_REP = 'rec9oCkhU4nddRmJ1';      // Alex Lopez
@@ -136,7 +136,7 @@ function mmChip(code) {
 const laborFor = (tlid) => Object.values(S.labor).filter((l) => l.tlid === tlid && !l.del)
   .sort((a, b) => (a.f.date + a.f.start).localeCompare(b.f.date + b.f.start));
 const pendingCount = () =>
-  Object.values(S.tickets).filter((t) => !t.rid || t.dirty.length).length +
+  Object.values(S.tickets).filter((t) => !t.rid || t.dirty.length || t.del).length +
   Object.values(S.labor).filter((l) => !l.rid || l.dirty.length || l.del).length +
   Object.values(S.templates).filter((p) => !p.rid || p.dirty.length).length;
 
@@ -242,7 +242,20 @@ async function ifGone(fn, onGone) {
 }
 
 async function push() {
+  // 1) Deleted tickets first: remove their labor entries, then the ticket itself.
+  for (const t of Object.values(S.tickets).filter((x) => x.del)) {
+    for (const l of Object.values(S.labor).filter((x) => x.tlid === t.lid)) {
+      let rid = l.rid;
+      if (!rid && t.rid) rid = await findByAppId(T.labor, l.lid);
+      if (rid) await ifGone(() => api(`${BASE}/${T.labor}/${rid}`, { method: 'DELETE' }), () => {});
+      delete S.labor[l.lid]; save();
+    }
+    const rid = t.rid || await findByAppId(T.tickets, t.lid);
+    if (rid) await ifGone(() => api(`${BASE}/${T.tickets}/${rid}`, { method: 'DELETE' }), () => {});
+    delete S.tickets[t.lid]; save();
+  }
   for (const t of Object.values(S.tickets)) {
+    if (t.del) continue;
     if (!t.rid) {
       const found = await findByAppId(T.tickets, t.lid);
       if (found) { t.rid = found; t.dirty = TKEYS.filter((k) => t.f[k] !== '' && t.f[k] != null); save(); }
@@ -262,6 +275,7 @@ async function push() {
   }
   for (const l of Object.values(S.labor)) {
     const t = S.tickets[l.tlid];
+    if (t && t.del) continue;
     if (l.del) {
       let rid = l.rid;
       if (!rid && t && t.rid) rid = await findByAppId(T.labor, l.lid);
@@ -369,7 +383,7 @@ async function pull() {
     pSeen.add(r.id);
     const F = r.fields;
     const server = { name: F[PF.name] || '', mm: sel(F[PF.mm]), project: F[PF.project] || '', orderedBy: F[PF.orderedBy] || '',
-      services: F[PF.services] || '', work: F[PF.work] || '', active: !!F[PF.active] };
+      services: F[PF.services] || '', work: F[PF.work] || '', active: !!F[PF.active], svc: sel(F[PF.svc]) };
     let p = pByRid[r.id];
     if (!p) { p = { lid: uid(), rid: r.id, f: {}, dirty: [] }; S.templates[p.lid] = p; }
     PKEYS.forEach((k) => { if (!p.dirty.includes(k)) p.f[k] = server[k]; });
@@ -470,23 +484,23 @@ function renderSetup() {
 function ticketTitle(t) { return t.num ? `#${t.num}` : (t.rid ? 'Draft' : 'New (not sent yet)'); }
 function renderHome() {
   $('#title').textContent = 'My Draft Tickets';
-  const drafts = Object.values(S.tickets).filter((t) => t.f.status !== READY)
+  const drafts = Object.values(S.tickets).filter((t) => !t.del && t.f.status !== READY)
     .sort((a, b) => (b.f.date || '').localeCompare(a.f.date || ''));
-  const submitted = Object.values(S.tickets).filter((t) => t.f.status === READY);
-  const card = (t) => {
+  const submitted = Object.values(S.tickets).filter((t) => !t.del && t.f.status === READY);
+  const card = (t, canDelete) => {
     const hrs = laborFor(t.lid).reduce((s, l) => s + hours(l.f.start, l.f.end), 0);
     const waiting = !t.rid || t.dirty.length || laborFor(t.lid).some((l) => !l.rid || l.dirty.length);
-    return `<button class="card ticket-card" data-lid="${t.lid}">
+    return `${canDelete ? '<div style="display:flex;gap:8px;align-items:stretch">' : ''}<button class="card ticket-card" ${canDelete ? 'style="flex:1"' : ''} data-lid="${t.lid}">
       <div class="top"><span>${t.f.itemized ? 'Itemized · ' + (t.items || []).length + ' lease(s)' : esc(nameOf('leases', t.f.lease) || 'No lease yet')}</span>
         <span class="muted">${esc(fmtDate(t.f.date))}</span></div>
       <div class="sub">${esc(ticketTitle(t))}${t.f.project ? ' · ' + esc(t.f.project) : ''} · ${hrs.toFixed(1)} hrs</div>
       <div style="margin-top:6px">${mmChip(t.f.mm)} ${waiting ? '<span class="badge pending">Waiting to sync</span>' : ''}</div>
-    </button>`;
+    </button>${canDelete ? `<button class="btn danger small" style="width:auto;flex:0 0 76px;margin:10px 0" data-delt="${t.lid}">Delete</button></div>` : ''}`;
   };
   $('#app').innerHTML = `
     ${S.lastError ? `<div class="err-box">${esc(S.lastError)}</div>` : ''}
-    ${drafts.length ? drafts.map(card).join('') : '<div class="empty-state">No draft tickets.<br>Tap <b>New Ticket</b> to start one.</div>'}
-    ${submitted.length ? `<div class="section-title">Submitted — sending when online</div>${submitted.map(card).join('')}` : ''}
+    ${drafts.length ? drafts.map((t) => card(t, true)).join('') : '<div class="empty-state">No draft tickets.<br>Tap <b>New Ticket</b> to start one.</div>'}
+    ${submitted.length ? `<div class="section-title">Submitted — sending when online</div>${submitted.map((t) => card(t, false)).join('')}` : ''}
     <div class="row" style="margin-top:18px">
       <button class="btn secondary small" id="goTemplates">Templates</button>
       <button class="btn secondary small" id="goSettings">Settings</button>
@@ -498,11 +512,21 @@ function renderHome() {
       <button class="btn gold" id="newFromTpl">From Template</button>
     </div></div>`;
   document.querySelectorAll('.ticket-card').forEach((b) => (b.onclick = () => go('ticket', { lid: b.dataset.lid })));
+  document.querySelectorAll('[data-delt]').forEach((b) => (b.onclick = () => { if (deleteTicket(S.tickets[b.dataset.delt])) renderHome(); }));
   $('#newBlank').onclick = () => newTicket();
   $('#newItem').onclick = () => newTicket(null, true);
   $('#newFromTpl').onclick = () => pickTemplate();
   $('#goTemplates').onclick = () => go('templates');
   $('#goSettings').onclick = () => go('settings');
+}
+
+function deleteTicket(t) {
+  if (!t) return false;
+  const n = laborFor(t.lid).length;
+  const what = t.f.itemized ? 'this itemized ticket' : (nameOf('leases', t.f.lease) || 'this ticket');
+  if (!confirm(`Delete ${what}${t.f.date ? ' (' + fmtDate(t.f.date) + ')' : ''}?\n\nIts ${n} labor ${n === 1 ? 'entry' : 'entries'} will be deleted too, and the ticket is removed from Airtable.`)) return false;
+  t.del = true; save(); setSync(); scheduleSync(300); toast('Ticket deleted.');
+  return true;
 }
 
 function newTicket(tpl, itemized) {
@@ -511,7 +535,7 @@ function newTicket(tpl, itemized) {
     f: { date: today(), customer: DEFAULT_CUSTOMER, rep: DEFAULT_REP, lease: '', afe: '', mm: '', project: '',
       orderedBy: '', services: '', work: '', status: DRAFT, svc: '', rate: '', uom: '', itemized: false, notes: '', hours: '' }
   };
-  if (tpl) ['mm', 'project', 'orderedBy', 'services', 'work'].forEach((k) => (t.f[k] = tpl.f[k] || ''));
+  if (tpl) ['mm', 'svc', 'project', 'orderedBy', 'services', 'work'].forEach((k) => (t.f[k] = tpl.f[k] || ''));
   if (itemized) { t.f.itemized = true; t.f.lease = REF_LEASE; t.items = []; }
   S.tickets[t.lid] = t; save(); scheduleSync();
   go('ticket', { lid: t.lid });
@@ -524,7 +548,8 @@ function pickTemplate() {
     ${list.length ? `<ul class="list-pick">${list.map((p) => `<li data-lid="${p.lid}"><b>${esc(p.f.name)}</b><br>
       <span class="muted">${esc(p.f.project || '')}</span> ${mmChip(p.f.mm)}</li>`).join('')}</ul>`
       : '<p class="muted">No templates yet. Open a ticket and tap <b>Save as template</b>.</p>'}
-    <div style="height:12px"></div><button class="btn secondary" id="closeSheet">Cancel</button>`);
+    <div style="height:12px"></div><div class="row"><button class="btn secondary small" id="manageTpl">Manage / delete templates</button><button class="btn secondary small" id="closeSheet">Cancel</button></div>`);
+  $('#manageTpl').onclick = () => { closeSheet(); go('templates'); };
   document.querySelectorAll('#modal li').forEach((li) => (li.onclick = () => { closeSheet(); newTicket(S.templates[li.dataset.lid]); }));
   $('#closeSheet').onclick = closeSheet;
 }
@@ -570,16 +595,16 @@ function renderTicket() {
     ${itemsCard}
     <div class="section-title">Labor entries · ${totalHrs.toFixed(1)} hrs</div>
     <div class="card">
-      ${labor.length ? labor.map((l) => `<div class="labor" data-lid="${l.lid}">
+      ${labor.length ? labor.map((l) => `<button class="labor" data-lid="${l.lid}">
           <div><div class="who">${esc(nameOf('techs', l.f.tech) || 'No tech')}</div>
           <div class="when">${esc(fmtDate(l.f.date))} · ${esc(to12(l.f.start))}–${esc(to12(l.f.end))}</div></div>
-          <div><b>${hours(l.f.start, l.f.end).toFixed(1)}</b> ${!l.rid || l.dirty.length ? '<span class="badge pending">•</span>' : ''}</div>
-        </div>`).join('') : '<p class="muted">No labor yet.</p>'}
+          <div><b>${hours(l.f.start, l.f.end).toFixed(1)}</b> ${!l.rid || l.dirty.length ? '<span class="badge pending">•</span>' : ''} <span class="muted">›</span></div>
+        </button>`).join('') + '<p class="muted" style="margin:8px 0 0">Tap an entry to edit or delete it.</p>' : '<p class="muted">No labor yet.</p>'}
       <div style="height:8px"></div><button class="btn secondary small" id="addLabor">+ Add labor entry</button>
     </div>
     <div class="row" style="margin-top:14px">
       <button class="btn secondary small" id="saveTpl">Save as template</button>
-      ${!t.rid ? '<button class="btn danger small" id="discard">Discard</button>' : ''}
+      <button class="btn danger small" id="discard">Delete ticket</button>
     </div>
     <div class="bottom-bar"><div class="inner">
       <button class="btn gold" id="submit">Submit — Ready to Invoice</button>
@@ -600,12 +625,9 @@ function renderTicket() {
   $('#addLabor').onclick = () => editLabor(t, null);
   if ($('#addItem')) $('#addItem').onclick = () => pickLease((id) => editItem(t, null, { lease: id, name: nameOf('leases', id), afe: '', hrs: '' }));
   document.querySelectorAll('.item-row').forEach((row) => (row.onclick = () => editItem(t, t.items.find((x) => x.id === row.dataset.id))));
-  document.querySelectorAll('.labor').forEach((row) => (row.onclick = () => editLabor(t, S.labor[row.dataset.lid])));
+  document.querySelectorAll('.labor[data-lid]').forEach((row) => (row.onclick = () => editLabor(t, S.labor[row.dataset.lid])));
   $('#saveTpl').onclick = () => saveAsTemplate(t);
-  if ($('#discard')) $('#discard').onclick = () => {
-    if (!confirm('Throw away this unsent ticket and its labor?')) return;
-    laborFor(t.lid).forEach((l) => delete S.labor[l.lid]); delete S.tickets[t.lid]; save(); go('home');
-  };
+  if ($('#discard')) $('#discard').onclick = () => { if (deleteTicket(t)) go('home'); };
   $('#submit').onclick = () => {
     const missing = [];
     if (t.f.itemized) {
@@ -653,9 +675,9 @@ function renderItemsCard(t, laborHrs) {
     ? `<p class="okmsg">Itemized ${fmtN(tot)} hrs = labor ${fmtN(laborHrs)} hrs ✓</p>`
     : `<p class="mismatch">Itemized ${fmtN(tot)} hrs does not match labor ${fmtN(laborHrs)} hrs. They must match to submit.</p>`;
   return `<div class="section-title">Itemized breakdown · ${fmtN(tot)} hrs · ${money(tot)}</div>
-    <div class="card"><p class="muted">Lease/Pad is set to “Reference Itemized Report”. Add one line per lease.</p>
-    ${items.map((i) => `<div class="labor item-row" data-id="${i.id}"><div><div class="who">${esc(i.name)}</div>
-      <div class="when">AFE ${esc(i.afe)}</div></div><div><b>${fmtN(i.hrs)}</b> hrs</div></div>`).join('')}
+    <div class="card"><p class="muted">Lease/Pad is set to “Reference Itemized Report”. Add one line per lease. Tap a line to change or delete it.</p>
+    ${items.map((i) => `<button class="labor item-row" data-id="${i.id}"><div><div class="who">${esc(i.name)}</div>
+      <div class="when">AFE ${esc(i.afe)}</div></div><div><b>${fmtN(i.hrs)}</b> hrs <span class="muted">›</span></div></button>`).join('')}
     ${tie}<div style="height:6px"></div><button class="btn secondary small" id="addItem">+ Add lease line</button></div>`;
 }
 function editItem(t, item, d) {
@@ -761,7 +783,7 @@ function saveAsTemplate(t) {
   const name = prompt('Template name (what you’ll pick from later):', suggested);
   if (!name || !name.trim()) return;
   const p = { lid: uid(), rid: null, dirty: [],
-    f: { name: name.trim(), mm: t.f.mm, project: t.f.project, orderedBy: t.f.orderedBy, services: t.f.services, work: t.f.work, active: true } };
+    f: { name: name.trim(), mm: t.f.mm, svc: t.f.svc, project: t.f.project, orderedBy: t.f.orderedBy, services: t.f.services, work: t.f.work, active: true } };
   S.templates[p.lid] = p; save(); scheduleSync();
   toast('Template saved.');
 }
@@ -782,14 +804,14 @@ function renderTemplates() {
     ${list.length ? list.map((p) => `<div style="display:flex;gap:8px;align-items:stretch">
       <button class="card ticket-card" style="flex:1" data-lid="${p.lid}">
       <div class="top"><span>${esc(p.f.name)}</span>${!p.rid || p.dirty.length ? '<span class="badge pending">Waiting to sync</span>' : ''}</div>
-      <div class="sub">${esc(p.f.project || '')}</div><div style="margin-top:6px">${mmChip(p.f.mm)}</div></button>
+      <div class="sub">${esc([p.f.project, p.f.svc].filter(Boolean).join(' · '))}</div><div style="margin-top:6px">${mmChip(p.f.mm)}</div></button>
       <button class="btn danger small" style="width:auto;flex:0 0 76px;margin:10px 0" data-del="${p.lid}">Delete</button></div>`).join('')
       : '<div class="empty-state">No templates yet.</div>'}
     <div class="bottom-bar"><div class="inner"><button class="btn" id="newTpl">+ New Template</button></div></div>`;
   document.querySelectorAll('.ticket-card').forEach((b) => (b.onclick = () => go('template', { lid: b.dataset.lid })));
   document.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => { if (removeTemplate(S.templates[b.dataset.del])) renderTemplates(); }));
   $('#newTpl').onclick = () => {
-    const p = { lid: uid(), rid: null, dirty: [], isNew: true, f: { name: '', mm: '', project: '', orderedBy: '', services: '', work: '', active: true } };
+    const p = { lid: uid(), rid: null, dirty: [], isNew: true, f: { name: '', mm: '', svc: '', project: '', orderedBy: '', services: '', work: '', active: true } };
     go('template', { lid: p.lid, draft: p });
   };
 }
@@ -805,6 +827,7 @@ function renderTemplate() {
       <label class="f">Project</label><input data-k="project" list="projList" value="${esc(p.f.project)}">
       <datalist id="projList">${projects.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
       <label class="f">Major.Minor Code ${mmChip(p.f.mm)}</label><select data-k="mm">${mmOpts}</select>
+      <label class="f">Service Type</label><select data-k="svc"><option value="">Choose…</option>${svcList().map((n) => `<option ${n === p.f.svc ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
       <label class="f">Ordered By</label><input data-k="orderedBy" value="${esc(p.f.orderedBy)}">
       <label class="f">Services Requested</label><textarea data-k="services">${esc(p.f.services)}</textarea>
       <label class="f">Work Performed (starting text)</label><textarea data-k="work">${esc(p.f.work)}</textarea>
@@ -826,11 +849,18 @@ function renderTemplate() {
   if ($('#tplDel')) $('#tplDel').onclick = () => { if (removeTemplate(p)) go('templates'); };
 }
 
+async function offlineStatus() {
+  let cached = false;
+  try { cached = !!(await caches.match('./index.html', { ignoreVary: true })) && !!(await caches.match('./app.js', { ignoreVary: true })); } catch (e) {}
+  return { cached, ctl: !!(navigator.serviceWorker && navigator.serviceWorker.controller) };
+}
+
 function renderSettings() {
   $('#title').textContent = 'Settings';
   const L = S.lookups;
   $('#app').innerHTML = `
     ${S.lastError ? `<div class="err-box">${esc(S.lastError)}</div>` : ''}
+    <div class="card"><b>Offline use</b><div id="offStat" class="muted">Checking…</div></div>
     <div class="card">
       <p><b>${pendingCount()}</b> change(s) waiting to sync.<br>
       <span class="muted">Last synced: ${S.lastSync ? new Date(S.lastSync).toLocaleString() : 'never'}</span></p>
@@ -846,7 +876,13 @@ function renderSettings() {
       <input id="newTok" type="password" autocomplete="off" autocapitalize="off" placeholder="pat…">
       <div style="height:8px"></div><button class="btn secondary small" id="saveTok">Save token</button>
     </div>
-    <p class="muted" style="text-align:center">IO Tickets v7</p>`;
+    <p class="muted" style="text-align:center">IO Tickets v8</p>`;
+  offlineStatus().then((r) => {
+    const el = $('#offStat'); if (!el) return;
+    el.innerHTML = r.cached && r.ctl
+      ? '<span style="color:var(--green);font-weight:600">✓ Ready.</span> The app opens with no signal.'
+      : '<span style="color:var(--red);font-weight:600">✗ Not ready yet.</span> Open the app once with Wi-Fi, close it fully, then open it again. If this stays ✗, tell Liz.';
+  });
   $('#syncNow').onclick = () => (navigator.onLine ? sync() : toast('No signal right now.'));
   $('#refreshLists').onclick = () => (navigator.onLine ? sync('lists') : toast('Needs signal or Wi-Fi.'));
   $('#saveTok').onclick = () => {
