@@ -1,7 +1,7 @@
 // Service worker: keeps the app itself available with no signal.
 // Opens instantly from the phone's saved copy, then quietly refreshes the saved copy when there is signal.
 // Bump VERSION every time you upload new app files so phones pick up the update.
-const VERSION = 'io-tickets-v8';
+const VERSION = 'io-tickets-v9';
 const SHELL = [
   './',
   './index.html',

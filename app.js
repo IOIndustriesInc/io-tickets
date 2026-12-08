@@ -244,13 +244,26 @@ async function ifGone(fn, onGone) {
 async function push() {
   // 1) Deleted tickets first: remove their labor entries, then the ticket itself.
   for (const t of Object.values(S.tickets).filter((x) => x.del)) {
+    const rid = t.rid || await findByAppId(T.tickets, t.lid);
+    const done = new Set();
+    const delLabor = async (id) => {
+      if (!id || done.has(id)) return;
+      await ifGone(() => api(`${BASE}/${T.labor}/${id}`, { method: 'DELETE' }), () => {});
+      done.add(id);
+    };
+    // a) every labor entry Airtable says is linked to this ticket (catches entries the phone never knew about)
+    if (rid) {
+      let rec = null;
+      await ifGone(async () => { rec = await api(`${BASE}/${T.tickets}/${rid}?returnFieldsByFieldId=true&fields%5B%5D=${TICKET_LABOR}`); }, () => {});
+      if (rec) for (const id of (rec.fields[TICKET_LABOR] || [])) await delLabor(id);
+    }
+    // b) labor entries stored on the phone (including ones sent but not yet linked)
     for (const l of Object.values(S.labor).filter((x) => x.tlid === t.lid)) {
-      let rid = l.rid;
-      if (!rid && t.rid) rid = await findByAppId(T.labor, l.lid);
-      if (rid) await ifGone(() => api(`${BASE}/${T.labor}/${rid}`, { method: 'DELETE' }), () => {});
+      let lr = l.rid;
+      if (!lr) lr = await findByAppId(T.labor, l.lid);
+      await delLabor(lr);
       delete S.labor[l.lid]; save();
     }
-    const rid = t.rid || await findByAppId(T.tickets, t.lid);
     if (rid) await ifGone(() => api(`${BASE}/${T.tickets}/${rid}`, { method: 'DELETE' }), () => {});
     delete S.tickets[t.lid]; save();
   }
@@ -876,7 +889,7 @@ function renderSettings() {
       <input id="newTok" type="password" autocomplete="off" autocapitalize="off" placeholder="pat…">
       <div style="height:8px"></div><button class="btn secondary small" id="saveTok">Save token</button>
     </div>
-    <p class="muted" style="text-align:center">IO Tickets v8</p>`;
+    <p class="muted" style="text-align:center">IO Tickets v9</p>`;
   offlineStatus().then((r) => {
     const el = $('#offStat'); if (!el) return;
     el.innerHTML = r.cached && r.ctl
